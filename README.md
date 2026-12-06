@@ -28,18 +28,17 @@ A protected machine can add archives to its repository. Its key is append-only, 
 
 ## Run it on your PC
 
-This section installs the tools, downloads the code, runs the test suite and starts the Docker lab. The lab gives you three Linux machines on your PC, so you need no real servers. The repository is private, so you must sign in to GitHub with the account that owns it or has been invited to it.
+This section installs the tools, downloads the code, runs the test suite and starts the Docker lab. The lab gives you three Linux machines on your PC, so you need no real servers. The repository is public, so you need no GitHub account.
 
 ### Step 1. Install the tools
 
-You need Git, the GitHub CLI and Docker. On Windows, Git for Windows also installs Git Bash, which runs the scripts.
+You need Git and Docker. On Windows, Git for Windows also installs Git Bash, which runs the scripts.
 
 On Windows, open PowerShell as administrator and run:
 
 ```powershell
 wsl --install
 winget install --id Git.Git -e
-winget install --id GitHub.cli -e
 winget install --id Docker.DockerDesktop -e
 ```
 
@@ -49,7 +48,7 @@ On Debian or Ubuntu, run:
 
 ```bash
 sudo apt update
-sudo apt install -y git gh docker.io docker-compose-v2
+sudo apt install -y git docker.io docker-compose-v2
 sudo usermod -aG docker "$USER"
 ```
 
@@ -58,7 +57,7 @@ Log out and back in, so your user can run `docker` without sudo. If your release
 On macOS, run:
 
 ```bash
-brew install git gh
+brew install git
 brew install --cask docker
 ```
 
@@ -70,22 +69,18 @@ Open Git Bash on Windows, or a terminal on Linux or macOS. Run each command. Eac
 
 ```bash
 git --version
-gh --version
 docker --version
 docker compose version
 ```
 
 ### Step 3. Download the code
 
-Sign in to GitHub once, then clone the repository:
+Clone the repository and enter its folder:
 
 ```bash
-gh auth login
-gh repo clone r0shan-jha/centralized-backup
+git clone https://github.com/r0shan-jha/centralized-backup.git
 cd centralized-backup
 ```
-
-`gh auth login` asks a few questions. Choose GitHub.com, HTTPS, and login with a web browser.
 
 ### Step 4. Run the test suite
 
