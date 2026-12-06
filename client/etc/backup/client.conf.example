@@ -1,0 +1,22 @@
+# backup-run configuration. This file is sourced by bash. Keep it mode 0600, owned by root.
+
+# Name of this machine. Must match ^[a-z0-9][a-z0-9-]{0,62}$ and is used in archive names.
+BACKUP_HOST="@HOST@"
+# Borg repository on the controller.
+BORG_REPO="ssh://borg@@CONTROLLER@/srv/borg/@HOST@"
+# Command that prints the repository passphrase.
+BORG_PASSCOMMAND="cat /etc/backup/passphrase"
+# SSH command borg uses to reach the controller.
+BORG_RSH="ssh -i /etc/backup/id_borg -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+# Paths to back up.
+BACKUP_PATHS=(/etc /home /root /var/lib/backup)
+# Borg exclude patterns, one per entry.
+EXCLUDES=('/home/*/.cache' '*.tmp')
+# Borg compression setting.
+COMPRESSION="zstd,6"
+# Optional command to run before the backup, such as a database dump. A failure aborts the run.
+PRE_HOOK=""
+# Canary file written on every run. It must lie inside one of BACKUP_PATHS.
+CANARY_FILE="/var/lib/backup/canary"
+# Lock file that stops two runs from overlapping.
+LOCK_FILE="/run/backup-run.lock"

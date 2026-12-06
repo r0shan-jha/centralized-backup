@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Test stub for flock. Logs each call to STUB_LOG and exits with STUB_FLOCK_RC.
+set -u
+
+if [ -n "${STUB_LOG:-}" ]; then
+  printf '%s\n' "flock $*" >> "$STUB_LOG"
+fi
+exit "${STUB_FLOCK_RC:-0}"

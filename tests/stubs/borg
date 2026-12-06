@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Test stub for borg. Logs each call to STUB_LOG and exits with the configured code.
+set -u
+
+if [ -n "${STUB_LOG:-}" ]; then
+  printf '%s\n' "borg $*" >> "$STUB_LOG"
+  printf '%s\n' "BORG_REPO=${BORG_REPO:-} BORG_PASSCOMMAND=${BORG_PASSCOMMAND:-} BORG_RSH=${BORG_RSH:-}" >> "$STUB_LOG.env"
+fi
+
+# The subcommand is the first argument that does not start with a dash.
+sub=""
+for arg in "$@"; do
+  case "$arg" in
+    -*) ;;
+    *)
+      sub="$arg"
+      break
+      ;;
+  esac
+done
+
+# Exit code: STUB_BORG_RC_<sub> if set, else STUB_BORG_RC if set, else 0.
+rc=0
+if [ -n "${STUB_BORG_RC:-}" ]; then
+  rc="$STUB_BORG_RC"
+fi
+rc_var="STUB_BORG_RC_$sub"
+if [ -n "${!rc_var:-}" ]; then
+  rc="${!rc_var}"
+fi
+
+case "$sub" in
+  list)
+    if [ -n "${STUB_BORG_LIST_FILE:-}" ]; then
+      cat "$STUB_BORG_LIST_FILE"
+    fi
+    ;;
+  extract)
+    if [ -n "${STUB_BORG_EXTRACT_FILE:-}" ]; then
+      cat "$STUB_BORG_EXTRACT_FILE"
+    fi
+    ;;
+  init)
+    if [ "$#" -gt 0 ]; then
+      mkdir -p -- "${@: -1}"
+    fi
+    ;;
+  key)
+    if [ "${1:-}" = "key" ] && [ "${2:-}" = "export" ] && [ "$#" -ge 4 ]; then
+      printf '%s\n' "stub-key" > "${@: -1}"
+    fi
+    ;;
+esac
+
+exit "$rc"

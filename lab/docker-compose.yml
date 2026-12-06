@@ -1,0 +1,32 @@
+x-lab: &lab
+  build:
+    context: ..
+    dockerfile: lab/Dockerfile
+  image: backup-lab:latest
+
+services:
+  backup-ctl:
+    <<: *lab
+    hostname: backup-ctl
+    networks:
+      backupnet:
+        ipv4_address: 172.30.0.10
+  web01:
+    <<: *lab
+    hostname: web01
+    networks:
+      backupnet:
+        ipv4_address: 172.30.0.11
+  db01:
+    <<: *lab
+    hostname: db01
+    networks:
+      backupnet:
+        ipv4_address: 172.30.0.12
+
+networks:
+  backupnet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

@@ -1,0 +1,10 @@
+[Unit]
+Description=Timer for hourly client backup status reports
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

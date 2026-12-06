@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Test stub for stat. Logs each call to STUB_LOG. Prints STUB_STAT_MODE for "stat -c %a <file>".
+set -u
+
+if [ -n "${STUB_LOG:-}" ]; then
+  printf '%s\n' "stat $*" >> "$STUB_LOG"
+fi
+
+if [ -n "${STUB_STAT_MODE:-}" ] && [ "$#" -eq 3 ] && [ "$1" = "-c" ] && [ "$2" = "%a" ]; then
+  printf '%s\n' "$STUB_STAT_MODE"
+  exit 0
+fi
+
+exec /usr/bin/stat "$@"

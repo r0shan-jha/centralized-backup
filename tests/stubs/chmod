@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Test stub for chmod. Logs each call to STUB_LOG, then runs the real chmod and ignores its exit code.
+set -u
+
+if [ -n "${STUB_LOG:-}" ]; then
+  printf '%s\n' "chmod $*" >> "$STUB_LOG"
+fi
+
+/usr/bin/chmod "$@" || true
+exit 0

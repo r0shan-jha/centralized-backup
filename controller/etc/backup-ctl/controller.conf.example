@@ -1,0 +1,24 @@
+# Controller settings for backup-ctl. This file is sourced by bash. Keep it mode 0640 or stricter.
+
+# Directory that holds one borg repository per host.
+REPO_BASE=/srv/borg
+# Directory for state files (last success, last archive, canary, archive list).
+STATE_DIR=/var/lib/backup-ctl
+# Private key used to trigger backup-run on the protected machines.
+SSH_KEY=/etc/backup-ctl/id_trigger
+# Host list, one "<name> <ssh_target>" per line.
+HOSTS_FILE=/etc/backup-ctl/hosts.conf
+# Directory with one passphrase file per host, named after the host.
+PASSPHRASE_DIR=/etc/backup-ctl/passphrases
+# Number of daily archives to keep.
+KEEP_DAILY=7
+# Number of weekly archives to keep.
+KEEP_WEEKLY=4
+# Number of monthly archives to keep.
+KEEP_MONTHLY=6
+# Alert when the newest good backup is older than this many hours.
+MAX_AGE_HOURS=26
+# Seconds to wait for one backup-run over ssh before giving up.
+TRIGGER_TIMEOUT=14400
+# Command that receives the alert text as its only argument. Empty means stderr only.
+ALERT_CMD=""

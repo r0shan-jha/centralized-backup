@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# backup-run: runs on a protected machine when the controller triggers it.
+# Stdout carries only the two protocol lines (ARCHIVE, CANARY). Logs go to stderr.
+# Exit codes: 0 ok, 1 borg warning, 2 error.
+set -euo pipefail
+
+# The forced SSH command ignores the client's requested command and all arguments.
+unset SSH_ORIGINAL_COMMAND || true
+
+log() { printf 'backup-run: %s\n' "$*" >&2; }
+die() { log "$*"; exit 2; }
+
+CONF="${BACKUP_CONF:-/etc/backup/client.conf}"
+[ -f "$CONF" ] || die "config not found: $CONF"
+
+mode="$(stat -c %a "$CONF")" || die "cannot stat $CONF"
+case "$mode" in
+  *[!0-7]* | "") die "unexpected mode '$mode' for $CONF" ;;
+esac
+mode="${mode: -3}"
+if [ "${#mode}" -lt 3 ]; then
+  mode="$(printf '%03d' "$mode")"
+fi
+grp="${mode:1:1}"
+oth="${mode:2:1}"
+if (( (grp & 2) != 0 || (oth & 2) != 0 )); then
+  die "config $CONF is writable by group or others (mode $mode)"
+fi
+
+BACKUP_HOST=""
+BORG_REPO=""
+BORG_PASSCOMMAND=""
+BORG_RSH=""
+BACKUP_PATHS=()
+EXCLUDES=()
+COMPRESSION="zstd,6"
+PRE_HOOK=""
+CANARY_FILE=""
+LOCK_FILE="/run/backup-run.lock"
+# shellcheck disable=SC1090
+. "$CONF"
+
+[[ "$BACKUP_HOST" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "invalid BACKUP_HOST"
+[ -n "$BORG_REPO" ] || die "BORG_REPO is not set"
+[ "${#BACKUP_PATHS[@]}" -gt 0 ] || die "BACKUP_PATHS is empty"
+[ -n "$CANARY_FILE" ] || die "CANARY_FILE is not set"
+
+in_paths=0
+for p in "${BACKUP_PATHS[@]}"; do
+  p="${p%/}"
+  if [ "$CANARY_FILE" = "$p" ] || [[ "$CANARY_FILE" == "$p"/* ]]; then
+    in_paths=1
+    break
+  fi
+done
+[ "$in_paths" -eq 1 ] || die "CANARY_FILE $CANARY_FILE is not inside BACKUP_PATHS"
+
+export BORG_REPO BORG_PASSCOMMAND BORG_RSH
+
+mkdir -p "$(dirname "$LOCK_FILE")"
+exec 9>"$LOCK_FILE"
+flock -n 9 || die "another backup-run holds the lock"
+
+if [ -n "$PRE_HOOK" ]; then
+  log "running pre-hook"
+  bash -c "$PRE_HOOK" >&2 || die "pre-hook failed"
+fi
+
+now="$(date -u +%Y-%m-%dT%H%M%SZ)"
+nonce="$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+mkdir -p "$(dirname "$CANARY_FILE")"
+printf 'backup canary host=%s time=%s nonce=%s\n' "$BACKUP_HOST" "$now" "$nonce" > "$CANARY_FILE"
+canary_hash="$(sha256sum "$CANARY_FILE")"
+canary_hash="${canary_hash%% *}"
+
+archive="${BACKUP_HOST}-${now}"
+args=(create --stats --compression "$COMPRESSION" --exclude-caches)
+for pat in "${EXCLUDES[@]}"; do
+  args+=(--exclude "$pat")
+done
+args+=("::$archive")
+args+=("${BACKUP_PATHS[@]}")
+
+rc=0
+borg "${args[@]}" >&2 && rc=0 || rc=$?
+
+case "$rc" in
+  0 | 1)
+    [ "$rc" -eq 1 ] && log "borg finished with warnings"
+    printf 'ARCHIVE %s\n' "$archive"
+    printf 'CANARY %s %s\n' "$canary_hash" "$CANARY_FILE"
+    exit "$rc"
+    ;;
+  *)
+    die "borg create failed with exit code $rc"
+    ;;
+esac

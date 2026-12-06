@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# backup-ctl: triggers backups on protected machines, prunes and checks their repositories,
+# and reports hosts without a recent good backup.
+set -euo pipefail
+
+CONF="${BACKUP_CTL_CONF:-/etc/backup-ctl/controller.conf}"
+HOST_RE='^[a-z0-9][a-z0-9-]{0,62}$'
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: backup-ctl run <host> | run-all | prune <host> | check <host> | check-all | status
+USAGE
+  exit 2
+}
+
+log() {
+  printf '%s\n' "backup-ctl: $*" >&2
+}
+
+# Fails when the file is writable by group or others. Tests the octal digits of stat -c %a.
+check_conf_mode() {
+  local file="$1" mode g o
+  if [ ! -f "$file" ]; then
+    log "config file not found: $file"
+    exit 1
+  fi
+  mode="$(stat -c %a "$file")" || { log "cannot stat $file"; exit 1; }
+  case "$mode" in
+    [0-7][0-7][0-7] | [0-7][0-7][0-7][0-7]) ;;
+    *) log "unexpected mode '$mode' for $file"; exit 1 ;;
+  esac
+  g="${mode: -2:1}"
+  o="${mode: -1}"
+  if [ $((g & 2)) -ne 0 ] || [ $((o & 2)) -ne 0 ]; then
+    log "config file $file is writable by group or others (mode $mode)"
+    exit 1
+  fi
+}
+
+REPO_BASE=/srv/borg
+STATE_DIR=/var/lib/backup-ctl
+SSH_KEY=/etc/backup-ctl/id_trigger
+HOSTS_FILE=/etc/backup-ctl/hosts.conf
+PASSPHRASE_DIR=/etc/backup-ctl/passphrases
+KEEP_DAILY=7
+KEEP_WEEKLY=4
+KEEP_MONTHLY=6
+MAX_AGE_HOURS=26
+TRIGGER_TIMEOUT=14400
+ALERT_CMD=""
+
+# Subcommand and host checks come first, so usage errors exit 2 before the config is read.
+[ "$#" -ge 1 ] || usage
+CMD="$1"
+case "$CMD" in
+  run | prune | check)
+    [ "$#" -eq 2 ] || usage
+    ;;
+  run-all | check-all | status)
+    [ "$#" -eq 1 ] || usage
+    ;;
+  *) usage ;;
+esac
+ARG_HOST="${2:-}"
+if [ -n "$ARG_HOST" ] && ! [[ "$ARG_HOST" =~ $HOST_RE ]]; then
+  log "invalid host name"
+  exit 2
+fi
+
+check_conf_mode "$CONF"
+# shellcheck disable=SC1090
+. "$CONF"
+
+for _n in KEEP_DAILY KEEP_WEEKLY KEEP_MONTHLY MAX_AGE_HOURS TRIGGER_TIMEOUT; do
+  if ! [[ "${!_n}" =~ ^[0-9]+$ ]]; then
+    log "$_n must be a non-negative integer"
+    exit 1
+  fi
+done
+
+alert() {
+  local msg="backup-ctl: $*"
+  printf '%s\n' "ALERT: $msg" >&2
+  if [ -n "${ALERT_CMD:-}" ]; then
+    "$ALERT_CMD" "$msg" || true
+  fi
+}
+
+mkdir -p "$STATE_DIR"
+
+HOST_NAMES=()
+HOST_TARGETS=()
+HOSTS_BAD=0
+
+# Reads HOSTS_FILE into HOST_NAMES and HOST_TARGETS. Skips and alerts on invalid lines.
+load_hosts() {
+  local name target extra
+  if [ ! -f "$HOSTS_FILE" ]; then
+    log "hosts file not found: $HOSTS_FILE"
+    exit 1
+  fi
+  while read -r name target extra || [ -n "$name" ]; do
+    case "$name" in
+      '' | '#'*) continue ;;
+    esac
+    if ! [[ "$name" =~ $HOST_RE ]] || [ -z "$target" ] || [ -n "$extra" ] || [[ "$target" == -* ]]; then
+      alert "invalid line in hosts file for '$name'"
+      HOSTS_BAD=1
+      continue
+    fi
+    HOST_NAMES+=("$name")
+    HOST_TARGETS+=("$target")
+  done < "$HOSTS_FILE"
+}
+
+# Sets TARGET for ARG_HOST or exits 2 when the host is unknown.
+find_target() {
+  local i
+  for i in "${!HOST_NAMES[@]}"; do
+    if [ "${HOST_NAMES[$i]}" = "$1" ]; then
+      TARGET="${HOST_TARGETS[$i]}"
+      return 0
+    fi
+  done
+  log "unknown host: $1"
+  exit 2
+}
+
+take_lock() {
+  exec 9>"$STATE_DIR/backup-ctl.lock"
+  if ! flock -w 3600 9; then
+    alert "could not get the lock on $STATE_DIR/backup-ctl.lock"
+    exit 1
+  fi
+}
+
+# write_state <host> <suffix> <content>: atomic write.
+write_state() {
+  local f="$STATE_DIR/$1.$2"
+  if ! printf '%s\n' "$3" > "$f.tmp" || ! mv -f "$f.tmp" "$f"; then
+    alert "cannot write state file $f"
+    return 1
+  fi
+}
+
+# read_state <host> <suffix>: prints the first line, fails when the file is missing.
+read_state() {
+  local f="$STATE_DIR/$1.$2" line
+  [ -f "$f" ] || return 1
+  IFS= read -r line < "$f" || [ -n "$line" ] || return 1
+  printf '%s\n' "$line"
+}
+
+# borg_host <host> <args...>: runs borg with the passphrase of that host.
+borg_host() {
+  local host="$1"
+  shift
+  BORG_PASSCOMMAND="cat $PASSPHRASE_DIR/$host" borg "$@"
+}
+
+# list_archives <host>: prints the sorted archive names, one per line. Fails when borg list fails.
+list_archives() {
+  local host="$1" out
+  out="$(borg_host "$host" list --short "$REPO_BASE/$host")" || return 1
+  { printf '%s\n' "$out" | grep '[^[:space:]]' || true; } | LC_ALL=C sort -u
+}
+
+prune_host() {
+  local host="$1" repo="$REPO_BASE/$1" current recorded missing="" f="$STATE_DIR/$1.archives"
+  if ! current="$(list_archives "$host")"; then
+    alert "borg list failed on $host"
+    return 1
+  fi
+  if [ -f "$f" ]; then
+    recorded="$(grep '[^[:space:]]' "$f" || true)"
+    missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$recorded") <(printf '%s\n' "$current") | grep '[^[:space:]]' | tr '\n' ' ' || true)"
+    missing="${missing% }"
+    if [ -n "$missing" ]; then
+      alert "archives missing on $host since last prune: $missing; inspect the repository transaction log before pruning"
+      return 1
+    fi
+  fi
+  if ! borg_host "$host" prune --glob-archives "$host-*" \
+    --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --keep-monthly "$KEEP_MONTHLY" "$repo"; then
+    alert "borg prune failed on $host"
+    return 1
+  fi
+  if ! current="$(list_archives "$host")"; then
+    alert "borg list failed on $host after prune"
+    return 1
+  fi
+  write_state "$host" archives "$current" || return 1
+  if ! borg_host "$host" compact "$repo"; then
+    alert "borg compact failed on $host"
+    return 1
+  fi
+  return 0
+}
+
+run_host() {
+  local host="$1" target="$2" out rc=0 bad_line=0 line n_arch=0 n_can=0 archive="" hash="" path=""
+  local now
+  out="$(timeout "$TRIGGER_TIMEOUT" ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=30 \
+    -o StrictHostKeyChecking=accept-new "$target")" || rc=$?
+  write_state "$host" last_rc "$rc" || return 1
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    alert "backup of $host failed with exit code $rc"
+    return 1
+  fi
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    if [[ "$line" =~ ^ARCHIVE\ ([A-Za-z0-9._:-]+)$ ]]; then
+      archive="${BASH_REMATCH[1]}"
+      n_arch=$((n_arch + 1))
+    elif [[ "$line" =~ ^CANARY\ ([0-9a-f]{64})\ (/[^[:space:]]+)$ ]]; then
+      hash="${BASH_REMATCH[1]}"
+      path="${BASH_REMATCH[2]}"
+      n_can=$((n_can + 1))
+    else
+      bad_line=1
+    fi
+  done <<< "$out"
+
+  if [ "$bad_line" -ne 0 ] || [ "$n_arch" -ne 1 ] || [ "$n_can" -ne 1 ] || [[ "$archive" != "$host"-* ]] || [[ "$path" == */../* || "$path" == */.. ]]; then
+    alert "protocol error from $host: expected one valid ARCHIVE line and one valid CANARY line"
+    return 1
+  fi
+
+  now="$(date +%s)"
+  write_state "$host" last_success "$now" || return 1
+  write_state "$host" last_archive "$archive" || return 1
+  write_state "$host" canary "$hash $path" || return 1
+  if [ "$rc" -eq 1 ]; then
+    log "warning: borg reported a warning on $host (archive $archive was written)"
+  fi
+  prune_host "$host" || return 1
+  return 0
+}
+
+check_host() {
+  local host="$1" repo="$REPO_BASE/$1" archive rec hash path actual
+  if ! borg_host "$host" check "$repo"; then
+    alert "borg check failed on $host"
+    return 1
+  fi
+  if ! archive="$(read_state "$host" last_archive)" || ! rec="$(read_state "$host" canary)"; then
+    alert "no recorded archive or canary for $host; run a backup first"
+    return 1
+  fi
+  hash="${rec%% *}"
+  path="${rec#* }"
+  if ! [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || [[ "$path" != /* ]]; then
+    alert "canary state for $host is malformed"
+    return 1
+  fi
+  if ! actual="$(borg_host "$host" extract --stdout "$repo::$archive" "${path#/}" | sha256sum)"; then
+    alert "canary extract failed on $host"
+    return 1
+  fi
+  actual="${actual%% *}"
+  if [ "$actual" != "$hash" ]; then
+    alert "canary mismatch on $host in archive $archive"
+    return 1
+  fi
+  log "check ok for $host (archive $archive)"
+  return 0
+}
+
+status_all() {
+  local i host archive ts now age_s age_h bad=0
+  now="$(date +%s)"
+  for i in "${!HOST_NAMES[@]}"; do
+    host="${HOST_NAMES[$i]}"
+    if ! ts="$(read_state "$host" last_success)" || ! [[ "$ts" =~ ^[0-9]+$ ]]; then
+      printf '%s\n' "$host NEVER"
+      alert "$host has never had a successful backup"
+      bad=1
+      continue
+    fi
+    archive="$(read_state "$host" last_archive || true)"
+    age_s=$((now - ts))
+    [ "$age_s" -ge 0 ] || age_s=0
+    age_h=$((age_s / 3600))
+    if [ "$age_s" -gt $((MAX_AGE_HOURS * 3600)) ]; then
+      printf '%s\n' "$host STALE age=${age_h}h archive=${archive:--}"
+      alert "last good backup of $host is ${age_h}h old (limit ${MAX_AGE_HOURS}h)"
+      bad=1
+    else
+      printf '%s\n' "$host OK age=${age_h}h archive=${archive:--}"
+    fi
+  done
+  [ "$bad" -eq 0 ] || return 1
+  return 0
+}
+
+load_hosts
+overall=0
+
+case "$CMD" in
+  run | prune | check)
+    find_target "$ARG_HOST"
+    take_lock
+    case "$CMD" in
+      run) run_host "$ARG_HOST" "$TARGET" || overall=1 ;;
+      prune) prune_host "$ARG_HOST" || overall=1 ;;
+      check) check_host "$ARG_HOST" || overall=1 ;;
+    esac
+    ;;
+  run-all | check-all)
+    take_lock
+    for i in "${!HOST_NAMES[@]}"; do
+      if [ "$CMD" = "run-all" ]; then
+        run_host "${HOST_NAMES[$i]}" "${HOST_TARGETS[$i]}" || overall=1
+      else
+        check_host "${HOST_NAMES[$i]}" || overall=1
+      fi
+    done
+    [ "$HOSTS_BAD" -eq 0 ] || overall=1
+    ;;
+  status)
+    status_all || overall=1
+    [ "$HOSTS_BAD" -eq 0 ] || overall=1
+    ;;
+esac
+
+exit "$overall"

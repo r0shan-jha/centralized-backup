@@ -1,0 +1,18 @@
+[Unit]
+Description=Check all client backup archives
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=borg
+Group=borg
+ExecStart=/usr/local/sbin/backup-ctl check-all
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/borg /var/lib/backup-ctl /var/lib/borg
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

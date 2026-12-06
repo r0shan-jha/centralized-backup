@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Test stub for ssh. Logs each call to STUB_LOG, then runs STUB_SSH_EXEC or prints STUB_SSH_OUTPUT.
+set -u
+
+if [ -n "${STUB_LOG:-}" ]; then
+  printf '%s\n' "ssh $*" >> "$STUB_LOG"
+fi
+
+if [ -n "${STUB_SSH_EXEC:-}" ]; then
+  bash -c "$STUB_SSH_EXEC"
+  exit $?
+fi
+
+if [ -n "${STUB_SSH_OUTPUT:-}" ]; then
+  printf '%s\n' "$STUB_SSH_OUTPUT"
+fi
+exit "${STUB_SSH_RC:-0}"

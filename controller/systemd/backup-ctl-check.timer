@@ -1,0 +1,10 @@
+[Unit]
+Description=Timer for weekly client backup checks
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

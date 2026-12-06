@@ -1,0 +1,6 @@
+# Protected machines, one per line, in the format: <name> <ssh_target>
+# The name matches ^[a-z0-9][a-z0-9-]{0,62}$ and is also the repository directory name.
+# The ssh target is what backup-ctl passes to ssh, for example root@10.0.0.11.
+# Blank lines and lines starting with # are ignored.
+web01 root@10.0.0.11
+db01 root@10.0.0.12
